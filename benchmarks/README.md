@@ -42,6 +42,87 @@ python benchmarks/run_benchmark.py benchmarks/data/medium.json \
   --keep-index
 ```
 
+## Table Schema Storage Benchmark
+
+Measure the index for 100,000 synthetic tables with 20 columns per table,
+including each column's name, data type, and 20-word description:
+
+```bash
+python benchmarks/schema_storage.py --report schema_storage_report.json
+
+# Compare both encodings from a single build of identical data
+python benchmarks/schema_storage.py --compare-encodings --report encodings.json
+
+# Measure just the compressed format
+python benchmarks/schema_storage.py --postings-encoding delta_varint
+
+# Smaller smoke run, or vary the workload
+python benchmarks/schema_storage.py --tables 1000 --columns 10 \
+  --description-words 30 --key-bytes 80 --seed 42
+```
+
+One table is one searchable document. Schemas are generated incrementally using
+a seeded random generator, a shared 192-term synthetic description vocabulary,
+five data types, and fixed-width column names. Defaults use 60-byte fully
+qualified table identifiers. This is a reproducible synthetic workload, not
+a claim about real-world description distributions. Increasing description
+length eventually saturates the vocabulary; inspect the reported distinct
+terms per table rather than assuming one posting per word.
+
+The output includes measured index bytes, section sizes, total postings,
+average distinct terms per table, generation/build time, save/load time, and
+query timings. Each of three fixed queries is warmed up and then timed over
+three repetitions. Every loaded index is checked against the original
+postings, keys, and document lengths. Optional JSON results include both
+formats under `encodings` with `--compare-encodings`; top-level measurements
+describe `--postings-encoding` (default `fixed32`). Both saves use the same build.
+Temporary index files are removed automatically. The default
+100k-table run can require several GB of RAM for Python postings; start with
+`--tables 1000` on memory-constrained machines.
+
+Savings are calculated against a hypothetical **full-key binary index**, not
+against another library, JSON indexes, or an already integer-ID-based index:
+
+- Both formats have the same 28-byte header and term dictionary
+  (4-byte term length, UTF-8 term, 4-byte posting count).
+- BM25Comp uses its actual key mapping and document-length sections, plus
+  8 bytes per posting with `fixed32`, or unsigned LEB128 document-ID deltas
+  and term frequencies with `delta_varint`.
+- The baseline has no key mapping. Its document-length entries and postings
+  each contain a 4-byte key length, UTF-8 key, and 4-byte length/frequency.
+
+The baseline includes key-length framing and all sections, so its estimate
+differs from a postings-only calculation. Savings can be negative for short
+keys and very few distinct terms; no positive savings are assumed.
+
+For the default workload (100,000 tables, seed 42), a measured run produced:
+
+| Metric | Value |
+| --- | ---: |
+| Average distinct terms per table | 193.18 |
+| Actual BM25Comp index | 162,151,357 bytes |
+| Actual delta/varint index | 46,241,665 bytes |
+| Delta/varint savings versus fixed32 | 115,909,692 bytes (71.48%) |
+| Estimated full-key index | 1,320,448,273 bytes |
+| Saved index storage | 1,158,296,916 bytes (87.72%) |
+| Delta/varint savings versus full-key baseline | 1,274,206,608 bytes (96.50%) |
+| Source metadata (compact JSONL) | 801,303,376 bytes |
+
+The same-build comparison took 4.68 seconds to save and 6.59 seconds to load
+fixed32, versus 2.73 seconds to save and 12.30 seconds to load delta/varint.
+Mean query times were approximately 0.23-0.46 seconds for both formats.
+These are single-run measurements, not performance guarantees. Decoding is
+slower here, but search uses identical decoded postings.
+
+`source_jsonl_bytes` counts compact UTF-8 JSON plus one newline per schema,
+without writing or retaining the source corpus. This is reported separately:
+the index does **not** preserve column descriptions or replace source metadata.
+`savings_vs_fixed32_percent` isolates the encoding improvement from key mapping
+savings. Query/load timings are machine-dependent, run fixed32 first by default,
+and include filesystem caching effects; they are indicative, not a controlled
+performance comparison. Both readers decode to the same Python objects, so
+this benchmark does not claim reduced runtime memory or measure peak memory.
+
 ## Data Format
 
 JSON input must be a dictionary mapping document IDs to token lists:
@@ -111,6 +192,9 @@ python benchmarks/run_benchmark.py data/large.json \
   --top-k 100 \
   --output large_index.bm25 \
   --keep-index
+
+# Opt into compressed postings for existing tokenized JSON data
+python benchmarks/run_benchmark.py data/large.json --postings-encoding delta_varint
 
 # Benchmark your own data
 python benchmarks/run_benchmark.py /path/to/your/data.json

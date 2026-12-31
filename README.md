@@ -76,6 +76,18 @@ print(f"Indexed {stats['num_documents']} documents")
 print(f"Found {stats['num_unique_terms']} unique terms")
 ```
 
+To reduce index storage further, opt into delta-encoded document IDs and
+variable-length term frequencies:
+
+```python
+builder = BM25Builder(postings_encoding="delta_varint")
+```
+
+The default `"fixed32"` preserves the existing version 1 format.
+`"delta_varint"` writes version 2; `BM25Reader.load()` automatically reads either
+version with identical search behavior. Older readers cannot read version 2.
+Compression changes disk storage, not the decoded Python postings in memory.
+
 ### Custom Tokenization
 
 Use your own tokenizer by providing pre-tokenized content:
@@ -191,7 +203,23 @@ For each term:
   - Document ID: 4 bytes (unsigned int)
   - Term frequency: 4 bytes (unsigned int)
 
-All multi-byte integers and floats use network byte order (big-endian).
+In version 1 (`postings_encoding="fixed32"`), all multi-byte integers and floats
+use network byte order (big-endian).
+
+Version 2 (`postings_encoding="delta_varint"`) keeps the same header, key mapping,
+document lengths, and term metadata. Only posting pairs change:
+
+- Document IDs are sorted. Encode the first ID as-is, then the difference from
+  the previous ID. Reset the previous ID to zero for each term.
+- Encode each ID delta followed by its positive term frequency using canonical
+  unsigned LEB128: seven low-order payload bits per byte, least-significant group
+  first, with bit 7 set when another byte follows.
+- Values are unsigned 32-bit integers, taking one to five bytes each. For example,
+  `128` is encoded as `80 01` (hex). The first ID may be zero; subsequent deltas
+  must be positive.
+
+All fields outside posting pairs remain fixed-width big-endian. The reader
+rejects truncated, non-canonical or overflowing varints and invalid postings.
 
 ## How It Works
 
@@ -275,6 +303,13 @@ python benchmarks/run_benchmark.py my_data.json --queries 20 --top-k 20
 ```
 
 See [benchmarks/README.md](benchmarks/README.md) for detailed documentation and usage examples.
+
+For table schemas with per-column descriptions, measure storage savings with
+`python benchmarks/schema_storage.py --tables 100000 --compare-encodings`.
+This reports the actual
+index size and an explicitly defined full-key baseline; see the
+[schema storage benchmark](benchmarks/README.md#table-schema-storage-benchmark)
+for workload options and interpretation.
 
 ## Development
 

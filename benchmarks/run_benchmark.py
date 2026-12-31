@@ -51,7 +51,8 @@ def load_json_data(file_path: str) -> Dict[str, List[str]]:
     return data
 
 
-def benchmark_build(data: Dict[str, List[str]], output_path: str) -> Tuple[float, int]:
+def benchmark_build(data: Dict[str, List[str]], output_path: str,
+                    postings_encoding: str = "fixed32") -> Tuple[float, int]:
     """
     Build BM25 index and measure time and output size.
 
@@ -76,7 +77,7 @@ def benchmark_build(data: Dict[str, List[str]], output_path: str) -> Tuple[float
     print("\nBuilding index...")
     start = time.time()
 
-    builder = BM25Builder(k1=1.5, b=0.75)
+    builder = BM25Builder(k1=1.5, b=0.75, postings_encoding=postings_encoding)
 
     # Track progress for large datasets
     progress_interval = max(1, len(data) // 10)
@@ -267,6 +268,8 @@ Example:
                         help='Number of results per query (default: 10)')
     parser.add_argument('--keep-index', action='store_true',
                         help='Keep the generated index file after benchmarking')
+    parser.add_argument('--postings-encoding', choices=('fixed32', 'delta_varint'),
+                        default='fixed32', help='Postings encoding (default: fixed32)')
 
     args = parser.parse_args()
 
@@ -294,7 +297,7 @@ Example:
             sys.exit(1)
 
         # Benchmark build
-        build_time, file_size = benchmark_build(data, index_path)
+        build_time, file_size = benchmark_build(data, index_path, args.postings_encoding)
 
         # Benchmark load
         load_time, reader = benchmark_load(index_path)

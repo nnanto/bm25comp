@@ -2,6 +2,8 @@ import math
 import struct
 from typing import Any, Dict, List, Tuple
 
+from ._encoding import UINT32_MAX, read_varint
+
 
 class BM25Reader:
     """
@@ -25,6 +27,7 @@ class BM25Reader:
         self.term_doc_freq: Dict[str, int] = {}
 
         self.loaded = False
+        self.postings_encoding = "fixed32"
 
     def load(self, filepath: str) -> None:
         """
@@ -37,6 +40,11 @@ class BM25Reader:
             ValueError: If file format is invalid
             FileNotFoundError: If file doesn't exist
         """
+        self.loaded = False
+        self.id_to_key.clear()
+        self.doc_lengths.clear()
+        self.postings.clear()
+        self.term_doc_freq.clear()
         with open(filepath, "rb") as f:
             # Read and verify header
             magic = struct.unpack("!I", f.read(4))[0]
@@ -44,8 +52,9 @@ class BM25Reader:
                 raise ValueError("Invalid BM25 file format: wrong magic number")
 
             version = struct.unpack("!I", f.read(4))[0]
-            if version != 1:
+            if version not in (1, 2):
                 raise ValueError(f"Unsupported BM25 file version: {version}")
+            self.postings_encoding = "delta_varint" if version == 2 else "fixed32"
 
             # Read BM25 parameters and statistics
             self.k1 = struct.unpack("!f", f.read(4))[0]
@@ -79,9 +88,24 @@ class BM25Reader:
                 num_postings = struct.unpack("!I", f.read(4))[0]
                 postings_list = []
 
-                for _ in range(num_postings):
-                    doc_id = struct.unpack("!I", f.read(4))[0]
-                    freq = struct.unpack("!I", f.read(4))[0]
+                previous_id = 0
+                for posting_index in range(num_postings):
+                    if version == 2:
+                        delta = read_varint(f)
+                        doc_id = previous_id + delta
+                        freq = read_varint(f)
+                        if (
+                            doc_id > UINT32_MAX
+                            or (posting_index > 0 and delta == 0)
+                            or doc_id not in self.doc_lengths
+                            or doc_id not in self.id_to_key
+                            or freq == 0
+                        ):
+                            raise ValueError("Invalid BM25 delta-varint posting")
+                        previous_id = doc_id
+                    else:
+                        doc_id = struct.unpack("!I", f.read(4))[0]
+                        freq = struct.unpack("!I", f.read(4))[0]
                     postings_list.append((doc_id, freq))
 
                 self.postings[term] = postings_list
