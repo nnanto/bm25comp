@@ -2,6 +2,8 @@ import struct
 from collections import defaultdict
 from typing import Any, Dict, List
 
+from ._encoding import append_varint
+
 
 class BM25Builder:
     """
@@ -12,14 +14,21 @@ class BM25Builder:
     serialized in a binary format that can be read by any language.
     """
 
-    def __init__(self, k1: float = 1.5, b: float = 0.75):
+    def __init__(
+        self, k1: float = 1.5, b: float = 0.75, postings_encoding: str = "fixed32"
+    ):
         """
         Initialize BM25Builder.
 
         Args:
             k1: Term frequency saturation parameter (default: 1.5)
             b: Length normalization parameter (default: 0.75)
+            postings_encoding: "fixed32" (version 1, default) or
+                "delta_varint" (version 2).
         """
+        if postings_encoding not in ("fixed32", "delta_varint"):
+            raise ValueError("postings_encoding must be 'fixed32' or 'delta_varint'")
+        self.postings_encoding = postings_encoding
         self.k1 = k1
         self.b = b
 
@@ -150,7 +159,8 @@ class BM25Builder:
         with open(filepath, "wb") as f:
             # Header: magic number (4 bytes) + version (4 bytes)
             f.write(struct.pack("!I", 0x424D3235))  # "BM25" in hex
-            f.write(struct.pack("!I", 1))  # version 1
+            version = 2 if self.postings_encoding == "delta_varint" else 1
+            f.write(struct.pack("!I", version))
 
             # BM25 parameters and statistics
             f.write(struct.pack("!f", self.k1))
@@ -184,9 +194,18 @@ class BM25Builder:
                 f.write(term_bytes)
                 f.write(struct.pack("!I", len(postings_list)))
 
-                for doc_id, freq in postings_list:
-                    f.write(struct.pack("!I", doc_id))
-                    f.write(struct.pack("!I", freq))
+                if self.postings_encoding == "delta_varint":
+                    encoded = bytearray()
+                    previous_id = 0
+                    for doc_id, freq in postings_list:
+                        append_varint(encoded, doc_id - previous_id)
+                        append_varint(encoded, freq)
+                        previous_id = doc_id
+                    f.write(encoded)
+                else:
+                    for doc_id, freq in postings_list:
+                        f.write(struct.pack("!I", doc_id))
+                        f.write(struct.pack("!I", freq))
 
     def get_stats(self) -> Dict[str, Any]:
         """
